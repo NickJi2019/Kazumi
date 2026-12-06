@@ -3,6 +3,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:kazumi/bean/dialog/dialog_helper.dart';
@@ -406,28 +407,6 @@ abstract class _PlayerPlaybackController with Store {
         }
       }
 
-      var motionInterpolation = false;
-      if (GStorage.getSetting(SettingsKeys.motionInterpolation)) {
-        if (videoRenderer != 'mediacodec_embed') {
-          await pp.command([
-            'vf',
-            'add',
-            '@kazumi-motion:lavfi-minterpolate=fps=60:mi_mode=mci:mc_mode=aobmc:vsbmc=1',
-          ], waitForInitialization: false);
-          final filters = await pp.getProperty(
-            'vf',
-            waitForInitialization: false,
-          );
-          motionInterpolation = filters.contains('kazumi-motion');
-        }
-        if (!isCurrentPlayer(player)) {
-          return await _discardIfNotCurrent(candidate);
-        }
-        if (!motionInterpolation) {
-          KazumiDialog.showToast(message: '当前渲染器或播放器构建不支持运动补偿插帧');
-        }
-      }
-
       if (videoRenderer == 'mediacodec_embed') {
         hAenable = true;
         hardwareDecoder = 'mediacodec';
@@ -440,9 +419,7 @@ abstract class _PlayerPlaybackController with Store {
           vo: videoRenderer,
           enableHardwareAcceleration: hAenable,
           enableAndroidSurfaceProducer: false,
-          hwdec: hAenable
-              ? (motionInterpolation ? 'auto-copy' : hardwareDecoder)
-              : 'no',
+          hwdec: hAenable ? hardwareDecoder : 'no',
           androidAttachSurfaceAfterVideoParameters: false,
         ),
       );
@@ -535,6 +512,39 @@ abstract class _PlayerPlaybackController with Store {
       }
       if (!isCurrentPlayer(player)) {
         return await _discardIfNotCurrent(candidate);
+      }
+
+      if (GStorage.getSetting(SettingsKeys.motionInterpolation)) {
+        if (videoRenderer == 'mediacodec_embed') {
+          KazumiDialog.showToast(message: '当前视频渲染器不支持 GPU 插帧');
+        } else {
+          // media_kit may set video-sync while creating its render context.
+          await pp.waitForVideoControllerInitializationIfAttached;
+          if (!isCurrentPlayer(player)) {
+            return await _discardIfNotCurrent(candidate);
+          }
+          final dispatcher = PlatformDispatcher.instance;
+          final refreshRate =
+              (dispatcher.implicitView ?? dispatcher.views.firstOrNull)
+                  ?.display
+                  .refreshRate;
+          // The libmpv render API does not provide the window's refresh rate.
+          if (videoRenderer == null &&
+              refreshRate != null &&
+              refreshRate.isFinite &&
+              refreshRate > 0) {
+            await pp.setProperty(
+              'display-fps-override',
+              refreshRate.toString(),
+            );
+          }
+          await pp.setProperty('tscale', 'oversample');
+          await pp.setProperty('video-sync', 'display-resample');
+          await pp.setProperty('interpolation', 'yes');
+          if (!isCurrentPlayer(player)) {
+            return await _discardIfNotCurrent(candidate);
+          }
+        }
       }
 
       if (superResolutionMode != SuperResolutionMode.off) {

@@ -281,9 +281,9 @@ class _PlayerSettingsPageState extends State<PlayerSettingsPage> {
               ],
               SettingsTile.switchTile(
                 leading: Icons.motion_photos_on,
-                title: const Text('运动补偿插帧（实验）'),
+                title: const Text('GPU 插帧（实验）'),
                 description: const Text(
-                  '以 CPU 生成中间帧并输出 60 fps，可能增加耗电和延迟。重新打开视频后生效。',
+                  '按屏幕刷新率在 GPU 上混合相邻帧。重新打开视频后生效。',
                 ),
                 initialValue: motionInterpolation,
                 onToggle: (value) async {
