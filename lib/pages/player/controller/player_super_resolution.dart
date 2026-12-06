@@ -2,6 +2,11 @@ import 'dart:io';
 
 enum SuperResolutionMode {
   off(storageValue: 1, label: '关闭'),
+  lightweight(
+    storageValue: 6,
+    label: '轻量档',
+    description: '仅限制亮部和执行 M 级画面修复',
+  ),
   efficiency(storageValue: 2, label: '效率档', description: 'Anime4K S/M 模型，开销较低'),
   quality(storageValue: 3, label: '质量档', description: 'Anime4K VL 模型，需要较强图形性能'),
   ultimate(
@@ -58,7 +63,8 @@ class SuperResolutionAdaptation {
 
     return switch (mode) {
       SuperResolutionMode.quality => SuperResolutionMode.efficiency,
-      SuperResolutionMode.efficiency => SuperResolutionMode.off,
+      SuperResolutionMode.efficiency => SuperResolutionMode.lightweight,
+      SuperResolutionMode.lightweight => SuperResolutionMode.off,
       _ => null,
     };
   }

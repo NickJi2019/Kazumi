@@ -27,6 +27,17 @@ void main() {
     }
   });
 
+  test('lightweight uses only clamp and M restoration', () {
+    expect(mpvAnime4KShadersLightweight, [
+      'Anime4K_Clamp_Highlights.glsl',
+      'Anime4K_Restore_CNN_M.glsl',
+    ]);
+    expect(mpvAnime4KShadersLightweightCompute, [
+      'Anime4K_Clamp_Highlights.glsl',
+      'Anime4K_Restore_CNN_M_Compute.glsl',
+    ]);
+  });
+
   test('A+A HQ restores again after the first upscale', () {
     expect(mpvAnime4KShadersUltimate, [
       ...mpvAnime4KShaders.take(3),
@@ -58,7 +69,11 @@ void main() {
       adaptation.didApply(SuperResolutionMode.efficiency);
       expect(sample(140), isNull);
       expect(sample(142), isNull);
-      expect(sample(144), SuperResolutionMode.off);
+      expect(sample(144), SuperResolutionMode.lightweight);
+      adaptation.didApply(SuperResolutionMode.lightweight);
+      expect(sample(150), isNull);
+      expect(sample(152), isNull);
+      expect(sample(154), SuperResolutionMode.off);
     },
   );
 

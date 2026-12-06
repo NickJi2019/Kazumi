@@ -413,6 +413,11 @@ class SettingsKeys {
     1,
     group: SettingGroup.player,
   );
+  static const motionInterpolation = SettingKey<bool>(
+    'motionInterpolation',
+    false,
+    group: SettingGroup.player,
+  );
   static const superResolutionPrerender = SettingKey<bool>(
     _SettingBoxKey.superResolutionPrerender,
     false,
@@ -685,6 +690,7 @@ class SettingsKeys {
     androidVideoRenderer,
     androidAutoEnterPIP,
     defaultSuperResolutionMode,
+    motionInterpolation,
     superResolutionPrerender,
     superResolutionPrerenderDepth,
     superResolutionPrerenderWindowMs,

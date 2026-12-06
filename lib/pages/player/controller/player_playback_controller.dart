@@ -406,6 +406,28 @@ abstract class _PlayerPlaybackController with Store {
         }
       }
 
+      var motionInterpolation = false;
+      if (GStorage.getSetting(SettingsKeys.motionInterpolation)) {
+        if (videoRenderer != 'mediacodec_embed') {
+          await pp.command([
+            'vf',
+            'add',
+            '@kazumi-motion:lavfi-minterpolate=fps=60:mi_mode=mci:mc_mode=aobmc:vsbmc=1',
+          ], waitForInitialization: false);
+          final filters = await pp.getProperty(
+            'vf',
+            waitForInitialization: false,
+          );
+          motionInterpolation = filters.contains('kazumi-motion');
+        }
+        if (!isCurrentPlayer(player)) {
+          return await _discardIfNotCurrent(candidate);
+        }
+        if (!motionInterpolation) {
+          KazumiDialog.showToast(message: '当前渲染器或播放器构建不支持运动补偿插帧');
+        }
+      }
+
       if (videoRenderer == 'mediacodec_embed') {
         hAenable = true;
         hardwareDecoder = 'mediacodec';
@@ -418,7 +440,9 @@ abstract class _PlayerPlaybackController with Store {
           vo: videoRenderer,
           enableHardwareAcceleration: hAenable,
           enableAndroidSurfaceProducer: false,
-          hwdec: hAenable ? hardwareDecoder : 'no',
+          hwdec: hAenable
+              ? (motionInterpolation ? 'auto-copy' : hardwareDecoder)
+              : 'no',
           androidAttachSurfaceAfterVideoParameters: false,
         ),
       );
@@ -604,6 +628,10 @@ abstract class _PlayerPlaybackController with Store {
     final useCompute = shader == SuperResolutionShader.compute;
     final shaders = switch (mode) {
       SuperResolutionMode.off => null,
+      SuperResolutionMode.lightweight =>
+        useCompute
+            ? mpvAnime4KShadersLightweightCompute
+            : mpvAnime4KShadersLightweight,
       SuperResolutionMode.efficiency =>
         useCompute ? mpvAnime4KShadersLiteCompute : mpvAnime4KShadersLite,
       SuperResolutionMode.quality =>
