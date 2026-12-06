@@ -25,8 +25,9 @@ class _SuperResolutionDialogState extends State<SuperResolutionDialog> {
   late SuperResolutionShader _shader = widget.shader;
 
   bool get _showWarning =>
-      _mode == SuperResolutionMode.quality &&
-      widget.mode != SuperResolutionMode.quality;
+      (_mode == SuperResolutionMode.quality ||
+          _mode == SuperResolutionMode.ultimate) &&
+      _mode != widget.mode;
 
   @override
   Widget build(BuildContext context) {

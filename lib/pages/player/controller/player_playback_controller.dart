@@ -515,6 +515,19 @@ abstract class _PlayerPlaybackController with Store {
             ),
           ]);
           break;
+        case SuperResolutionMode.ultimate:
+          await pp.command([
+            'change-list',
+            'glsl-shaders',
+            'set',
+            buildShadersAbsolutePath(
+              shaderAssetService.shadersDirectory.path,
+              useCompute
+                  ? mpvAnime4KShadersUltimateCompute
+                  : mpvAnime4KShadersUltimate,
+            ),
+          ]);
+          break;
         case SuperResolutionMode.off:
           await pp.command(['change-list', 'glsl-shaders', 'clr', '']);
           break;

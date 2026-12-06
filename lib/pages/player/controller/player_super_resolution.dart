@@ -14,6 +14,11 @@ enum SuperResolutionMode {
     storageValue: 3,
     label: '质量档',
     description: 'Anime4K VL 模型，需要较强图形性能',
+  ),
+  ultimate(
+    storageValue: 4,
+    label: '极致档',
+    description: 'Anime4K A+A HQ，适合 2 倍或以上放大，GPU 开销较高',
   );
 
   const SuperResolutionMode({
