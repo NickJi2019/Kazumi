@@ -34,6 +34,13 @@ enum SuperResolutionMode {
   }
 }
 
+// mpv stores the requested image count as a signed int and includes
+// the current frame in that count.
+const maxPrerenderFrames = 0x7ffffffe;
+
+int clampPrerenderFrames(int frames, {int limit = maxPrerenderFrames}) =>
+    frames.clamp(1, limit.clamp(1, maxPrerenderFrames));
+
 enum SuperResolutionShader {
   fragment(
     storageValue: 1,

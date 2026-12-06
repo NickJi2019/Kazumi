@@ -440,6 +440,66 @@ abstract class _PlayerPlaybackController with Store {
             error: event);
       });
 
+      if ((!Platform.isAndroid || videoRenderer == 'gpu-next') &&
+          GStorage.getSetting(SettingsKeys.superResolutionPrerender) &&
+          (await pp.getProperty('options/gpu-next-prerender')).isNotEmpty) {
+        if (!isCurrentPlayer(player)) {
+          return await _discardIfNotCurrent(candidate);
+        }
+        final nativeMax = double.tryParse(
+          await pp.getProperty('option-info/gpu-next-prerender/max'),
+        );
+        if (!isCurrentPlayer(player)) {
+          return await _discardIfNotCurrent(candidate);
+        }
+        final frames = clampPrerenderFrames(
+          GStorage.getSetting(SettingsKeys.superResolutionPrerenderDepth),
+          limit: nativeMax != null && nativeMax.isFinite
+              ? nativeMax.toInt()
+              : 3,
+        );
+        final automatic = GStorage.getSetting(
+          SettingsKeys.superResolutionPrerenderAuto,
+        );
+        final canUseAuto =
+            automatic &&
+            (await pp.getProperty('options/gpu-next-prerender-auto'))
+                .isNotEmpty;
+        if (!isCurrentPlayer(player)) {
+          return await _discardIfNotCurrent(candidate);
+        }
+        await pp.setProperty('gpu-next-prerender', frames.toString());
+        if (canUseAuto && isCurrentPlayer(player)) {
+          if ((await pp.getProperty('options/gpu-next-prerender-window-ms'))
+                  .isNotEmpty &&
+              isCurrentPlayer(player)) {
+            await pp.setProperty(
+              'gpu-next-prerender-budget-mib',
+              GStorage.getSetting(
+                SettingsKeys.superResolutionPrerenderBudgetMiB,
+              ).toString(),
+            );
+            if (isCurrentPlayer(player)) {
+              await pp.setProperty(
+                'gpu-next-prerender-window-ms',
+                GStorage.getSetting(
+                  SettingsKeys.superResolutionPrerenderWindowMs,
+                ).toString(),
+              );
+            }
+          }
+          if (isCurrentPlayer(player)) {
+            await pp.setProperty('gpu-next-prerender-auto', 'yes');
+          }
+        }
+        if (!isCurrentPlayer(player)) {
+          return await _discardIfNotCurrent(candidate);
+        }
+      }
+      if (!isCurrentPlayer(player)) {
+        return await _discardIfNotCurrent(candidate);
+      }
+
       if (superResolutionMode != SuperResolutionMode.off) {
         await setShader(superResolutionMode, player: player);
         if (!isCurrentPlayer(player)) {
