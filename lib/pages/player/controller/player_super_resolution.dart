@@ -1,20 +1,10 @@
 import 'dart:io';
 
 enum SuperResolutionMode {
-  off(
-    storageValue: 1,
-    label: '关闭',
-  ),
-  efficiency(
-    storageValue: 2,
-    label: '效率档',
-    description: 'Anime4K S/M 模型，开销较低',
-  ),
-  quality(
-    storageValue: 3,
-    label: '质量档',
-    description: 'Anime4K VL 模型，需要较强图形性能',
-  );
+  off(storageValue: 1, label: '关闭'),
+  efficiency(storageValue: 2, label: '效率档', description: 'Anime4K S/M 模型，开销较低'),
+  quality(storageValue: 3, label: '质量档', description: 'Anime4K VL 模型，需要较强图形性能'),
+  automatic(storageValue: 5, label: '自动档', description: '从质量档开始，根据渲染耗时与掉帧自动降档');
 
   const SuperResolutionMode({
     required this.storageValue,
@@ -34,17 +24,55 @@ enum SuperResolutionMode {
   }
 }
 
+/// Downgrade only after sustained overload, with a fresh baseline at each tier.
+class SuperResolutionAdaptation {
+  SuperResolutionMode mode = SuperResolutionMode.quality;
+  bool _hasBaseline = false;
+  int? _previousDrops;
+  int _overloadedSamples = 0;
+
+  SuperResolutionMode? sample({
+    required int? droppedFrames,
+    required bool renderOverBudget,
+  }) {
+    final previousDrops = _previousDrops;
+    _previousDrops = droppedFrames;
+    if (!_hasBaseline) {
+      _hasBaseline = true;
+      return null;
+    }
+
+    final consecutiveDrops =
+        droppedFrames != null &&
+        previousDrops != null &&
+        droppedFrames - previousDrops >= 2;
+    _overloadedSamples = renderOverBudget || consecutiveDrops
+        ? _overloadedSamples + 1
+        : 0;
+    if (_overloadedSamples < 2) return null;
+
+    return switch (mode) {
+      SuperResolutionMode.quality => SuperResolutionMode.efficiency,
+      SuperResolutionMode.efficiency => SuperResolutionMode.off,
+      _ => null,
+    };
+  }
+
+  void didApply(SuperResolutionMode mode) {
+    this.mode = mode;
+    resetSamples();
+  }
+
+  void resetSamples() {
+    _hasBaseline = false;
+    _previousDrops = null;
+    _overloadedSamples = 0;
+  }
+}
+
 enum SuperResolutionShader {
-  fragment(
-    storageValue: 1,
-    label: '片段着色器',
-    description: 'Anime4K 原版，兼容性最好',
-  ),
-  compute(
-    storageValue: 2,
-    label: '计算着色器',
-    description: '画面与原版一致，通常更快',
-  );
+  fragment(storageValue: 1, label: '片段着色器', description: 'Anime4K 原版，兼容性最好'),
+  compute(storageValue: 2, label: '计算着色器', description: '画面与原版一致，通常更快');
 
   const SuperResolutionShader({
     required this.storageValue,
