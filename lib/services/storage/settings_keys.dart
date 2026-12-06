@@ -413,6 +413,11 @@ class SettingsKeys {
     1,
     group: SettingGroup.player,
   );
+  static const motionInterpolation = SettingKey<bool>(
+    'motionInterpolation',
+    false,
+    group: SettingGroup.player,
+  );
   static const superResolutionShader = SettingKey<int>(
     'superResolutionShader',
     1,
@@ -655,6 +660,7 @@ class SettingsKeys {
     androidVideoRenderer,
     androidAutoEnterPIP,
     defaultSuperResolutionMode,
+    motionInterpolation,
     superResolutionShader,
     playerDisableAnimations,
     playerLogLevel,

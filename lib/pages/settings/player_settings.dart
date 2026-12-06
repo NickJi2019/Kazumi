@@ -29,6 +29,7 @@ class _PlayerSettingsPageState extends State<PlayerSettingsPage> {
   late double defaultShortcutForwardPlaySpeed;
   late PlayerAspectRatio defaultAspectRatioMode;
   late bool hAenable;
+  late bool motionInterpolation;
   late bool androidEnableOpenSLES;
   late bool androidAutoEnterPIP;
   late bool playResume;
@@ -60,6 +61,7 @@ class _PlayerSettingsPageState extends State<PlayerSettingsPage> {
       GStorage.getSetting<int>(SettingsKeys.defaultAspectRatioType),
     );
     hAenable = GStorage.getSetting<bool>(SettingsKeys.hAenable);
+    motionInterpolation = GStorage.getSetting(SettingsKeys.motionInterpolation);
     androidEnableOpenSLES =
         GStorage.getSetting<bool>(SettingsKeys.androidEnableOpenSLES);
     androidAutoEnterPIP =
@@ -277,6 +279,22 @@ class _PlayerSettingsPageState extends State<PlayerSettingsPage> {
                   description: Text('选择视频输出方式'),
                 ),
               ],
+              SettingsTile.switchTile(
+                leading: Icons.motion_photos_on,
+                title: const Text('GPU 插帧（实验）'),
+                description: const Text(
+                  '按屏幕刷新率在 GPU 上混合相邻帧。重新打开视频后生效。',
+                ),
+                initialValue: motionInterpolation,
+                onToggle: (value) async {
+                  final enabled = value ?? !motionInterpolation;
+                  await GStorage.putSetting(
+                    SettingsKeys.motionInterpolation,
+                    enabled,
+                  );
+                  if (mounted) setState(() => motionInterpolation = enabled);
+                },
+              ),
               const LowMemoryModeSettingsTile(),
               if (Platform.isAndroid) ...[
                 SettingsTile.switchTile(

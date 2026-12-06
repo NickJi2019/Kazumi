@@ -2,6 +2,7 @@
 
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:kazumi/bean/dialog/dialog_helper.dart';
@@ -439,6 +440,39 @@ abstract class _PlayerPlaybackController with Store {
         KazumiLogger().e('PlayerController: Player intent error ${videoUrl()}',
             error: event);
       });
+
+      if (GStorage.getSetting(SettingsKeys.motionInterpolation)) {
+        if (videoRenderer == 'mediacodec_embed') {
+          KazumiDialog.showToast(message: '当前视频渲染器不支持 GPU 插帧');
+        } else {
+          // media_kit may set video-sync while creating its render context.
+          await pp.waitForVideoControllerInitializationIfAttached;
+          if (!isCurrentPlayer(player)) {
+            return await _discardIfNotCurrent(candidate);
+          }
+          final dispatcher = PlatformDispatcher.instance;
+          final refreshRate =
+              (dispatcher.implicitView ?? dispatcher.views.firstOrNull)
+                  ?.display
+                  .refreshRate;
+          // The libmpv render API does not provide the window's refresh rate.
+          if (videoRenderer == null &&
+              refreshRate != null &&
+              refreshRate.isFinite &&
+              refreshRate > 0) {
+            await pp.setProperty(
+              'display-fps-override',
+              refreshRate.toString(),
+            );
+          }
+          await pp.setProperty('tscale', 'oversample');
+          await pp.setProperty('video-sync', 'display-resample');
+          await pp.setProperty('interpolation', 'yes');
+          if (!isCurrentPlayer(player)) {
+            return await _discardIfNotCurrent(candidate);
+          }
+        }
+      }
 
       if (superResolutionMode != SuperResolutionMode.off) {
         await setShader(superResolutionMode, player: player);
