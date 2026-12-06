@@ -5,6 +5,11 @@ enum SuperResolutionMode {
     storageValue: 1,
     label: '关闭',
   ),
+  lightweight(
+    storageValue: 6,
+    label: '轻量档',
+    description: '仅限制亮部和执行 M 级画面修复',
+  ),
   efficiency(
     storageValue: 2,
     label: '效率档',

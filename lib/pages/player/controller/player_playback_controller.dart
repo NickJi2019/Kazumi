@@ -493,6 +493,19 @@ abstract class _PlayerPlaybackController with Store {
               GStorage.getSetting(SettingsKeys.superResolutionShader)) ==
           SuperResolutionShader.compute;
       switch (mode) {
+        case SuperResolutionMode.lightweight:
+          await pp.command([
+            'change-list',
+            'glsl-shaders',
+            'set',
+            buildShadersAbsolutePath(
+              shaderAssetService.shadersDirectory.path,
+              useCompute
+                  ? mpvAnime4KShadersLightweightCompute
+                  : mpvAnime4KShadersLightweight,
+            ),
+          ]);
+          break;
         case SuperResolutionMode.efficiency:
           await pp.command([
             'change-list',
