@@ -1,5 +1,6 @@
 // ignore_for_file: library_private_types_in_public_api
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -33,6 +34,7 @@ final class _OwnedPlayer {
   _OwnedPlayer(this.player);
 
   final Player player;
+  (SuperResolutionMode, SuperResolutionShader)? appliedShaders;
   Future<void>? _disposeFuture;
 
   Future<void> dispose() {
@@ -75,6 +77,9 @@ abstract class _PlayerPlaybackController with Store {
   _OwnedPlayer? _ownedPlayer;
   Player? get mediaPlayer => _ownedPlayer?.player;
   VideoController? videoController;
+
+  final AsyncSerialQueue _shaderWrites = AsyncSerialQueue();
+  Timer? _autoShaderTimer;
 
   final AsyncSerialQueue _prefetchWrites = AsyncSerialQueue();
   bool _prefetchSuspendWanted = false;
@@ -171,8 +176,10 @@ abstract class _PlayerPlaybackController with Store {
       await player.play();
       startOffset = 0;
     } catch (e) {
-      KazumiLogger()
-          .w('PlayerController: failed to restart from beginning', error: e);
+      KazumiLogger().w(
+        'PlayerController: failed to restart from beginning',
+        error: e,
+      );
     }
   }
 
@@ -278,8 +285,9 @@ abstract class _PlayerPlaybackController with Store {
       GStorage.getSetting(SettingsKeys.defaultSuperResolutionMode),
     );
     hAenable = GStorage.getSetting(SettingsKeys.hAenable);
-    androidEnableOpenSLES =
-        GStorage.getSetting(SettingsKeys.androidEnableOpenSLES);
+    androidEnableOpenSLES = GStorage.getSetting(
+      SettingsKeys.androidEnableOpenSLES,
+    );
     hardwareDecoder = GStorage.getSetting(SettingsKeys.hardwareDecoder);
     autoPlay = GStorage.getSetting(SettingsKeys.autoPlay);
     playerDebugMode = GStorage.getSetting(SettingsKeys.playerDebugMode);
@@ -302,6 +310,7 @@ abstract class _PlayerPlaybackController with Store {
       await candidate.dispose();
       return null;
     }
+    _stopAutomaticShaders();
     _ownedPlayer = candidate;
     cachePolicy.startWatching();
 
@@ -369,17 +378,16 @@ abstract class _PlayerPlaybackController with Store {
         }
       }
 
-      await player.setAudioTrack(
-        AudioTrack.auto(),
-      );
+      await player.setAudioTrack(AudioTrack.auto());
       if (!isCurrentPlayer(player)) {
         return await _discardIfNotCurrent(candidate);
       }
 
       String? videoRenderer;
       if (Platform.isAndroid) {
-        final String androidVideoRenderer =
-            GStorage.getSetting(SettingsKeys.androidVideoRenderer);
+        final String androidVideoRenderer = GStorage.getSetting(
+          SettingsKeys.androidVideoRenderer,
+        );
 
         if (androidVideoRenderer == 'auto') {
           // Older Vulkan drivers may render gpu-next as a black screen.
@@ -428,17 +436,82 @@ abstract class _PlayerPlaybackController with Store {
           );
           if (actionableMessage != null) {
             KazumiDialog.showToast(
-                message: actionableMessage, showActionButton: true);
+              message: actionableMessage,
+              showActionButton: true,
+            );
           } else if (showPlayerError) {
             KazumiDialog.showToast(
-                message: '播放器内部错误 ${event.toString()} ${videoUrl()}',
-                duration: const Duration(seconds: 5),
-                showActionButton: true);
+              message: '播放器内部错误 ${event.toString()} ${videoUrl()}',
+              duration: const Duration(seconds: 5),
+              showActionButton: true,
+            );
           }
         }
-        KazumiLogger().e('PlayerController: Player intent error ${videoUrl()}',
-            error: event);
+        KazumiLogger().e(
+          'PlayerController: Player intent error ${videoUrl()}',
+          error: event,
+        );
       });
+
+      if ((!Platform.isAndroid || videoRenderer == 'gpu-next') &&
+          GStorage.getSetting(SettingsKeys.superResolutionPrerender) &&
+          (await pp.getProperty('options/gpu-next-prerender')).isNotEmpty) {
+        if (!isCurrentPlayer(player)) {
+          return await _discardIfNotCurrent(candidate);
+        }
+        final nativeMax = double.tryParse(
+          await pp.getProperty('option-info/gpu-next-prerender/max'),
+        );
+        if (!isCurrentPlayer(player)) {
+          return await _discardIfNotCurrent(candidate);
+        }
+        final frames = clampPrerenderFrames(
+          GStorage.getSetting(SettingsKeys.superResolutionPrerenderDepth),
+          limit: nativeMax != null && nativeMax.isFinite
+              ? nativeMax.toInt()
+              : 3,
+        );
+        final automatic = GStorage.getSetting(
+          SettingsKeys.superResolutionPrerenderAuto,
+        );
+        final canUseAuto =
+            automatic &&
+            (await pp.getProperty('options/gpu-next-prerender-auto'))
+                .isNotEmpty;
+        if (!isCurrentPlayer(player)) {
+          return await _discardIfNotCurrent(candidate);
+        }
+        await pp.setProperty('gpu-next-prerender', frames.toString());
+        if (canUseAuto && isCurrentPlayer(player)) {
+          if ((await pp.getProperty('options/gpu-next-prerender-window-ms'))
+                  .isNotEmpty &&
+              isCurrentPlayer(player)) {
+            await pp.setProperty(
+              'gpu-next-prerender-budget-mib',
+              GStorage.getSetting(
+                SettingsKeys.superResolutionPrerenderBudgetMiB,
+              ).toString(),
+            );
+            if (isCurrentPlayer(player)) {
+              await pp.setProperty(
+                'gpu-next-prerender-window-ms',
+                GStorage.getSetting(
+                  SettingsKeys.superResolutionPrerenderWindowMs,
+                ).toString(),
+              );
+            }
+          }
+          if (isCurrentPlayer(player)) {
+            await pp.setProperty('gpu-next-prerender-auto', 'yes');
+          }
+        }
+        if (!isCurrentPlayer(player)) {
+          return await _discardIfNotCurrent(candidate);
+        }
+      }
+      if (!isCurrentPlayer(player)) {
+        return await _discardIfNotCurrent(candidate);
+      }
 
       if (superResolutionMode != SuperResolutionMode.off) {
         await setShader(superResolutionMode, player: player);
@@ -455,8 +528,11 @@ abstract class _PlayerPlaybackController with Store {
       }
 
       await player.open(
-        Media(videoUrl(),
-            start: Duration(seconds: offset), httpHeaders: httpHeaders),
+        Media(
+          videoUrl(),
+          start: Duration(seconds: offset),
+          httpHeaders: httpHeaders,
+        ),
         play: autoPlay,
       );
       if (!isCurrentPlayer(player)) {
@@ -471,6 +547,7 @@ abstract class _PlayerPlaybackController with Store {
     } catch (error, stackTrace) {
       if (identical(_ownedPlayer, candidate)) {
         cachePolicy.stopWatching();
+        _stopAutomaticShaders();
         _ownedPlayer = null;
         videoController = null;
       }
@@ -482,47 +559,190 @@ abstract class _PlayerPlaybackController with Store {
   Future<void> setShader(SuperResolutionMode mode, {Player? player}) async {
     final currentPlayer = player ?? mediaPlayer;
     if (currentPlayer == null) return;
-    try {
-      var pp = currentPlayer.platform as NativePlayer;
-      await pp.waitForPlayerInitialization;
-      await pp.waitForVideoControllerInitializationIfAttached;
-      if (!identical(mediaPlayer, currentPlayer)) {
-        return;
+
+    await _shaderWrites.run(() async {
+      if (!isCurrentPlayer(currentPlayer)) return;
+      try {
+        final nativePlayer = currentPlayer.platform as NativePlayer;
+        await nativePlayer.waitForPlayerInitialization;
+        await nativePlayer.waitForVideoControllerInitializationIfAttached;
+        if (!isCurrentPlayer(currentPlayer)) return;
+
+        await _applyShaders(
+          _ownedPlayer!,
+          nativePlayer,
+          mode == SuperResolutionMode.automatic
+              ? SuperResolutionMode.quality
+              : mode,
+        );
+        if (!isCurrentPlayer(currentPlayer)) return;
+
+        _stopAutomaticShaders();
+        superResolutionMode = mode;
+        if (mode == SuperResolutionMode.automatic) {
+          _startAutomaticShaders(currentPlayer, nativePlayer);
+        }
+      } catch (e) {
+        KazumiLogger().w('PlayerController: failed to set shader', error: e);
       }
-      final useCompute = SuperResolutionShader.fromStorageValue(
-              GStorage.getSetting(SettingsKeys.superResolutionShader)) ==
-          SuperResolutionShader.compute;
-      switch (mode) {
-        case SuperResolutionMode.efficiency:
-          await pp.command([
-            'change-list',
-            'glsl-shaders',
-            'set',
-            buildShadersAbsolutePath(
-              shaderAssetService.shadersDirectory.path,
-              useCompute ? mpvAnime4KShadersLiteCompute : mpvAnime4KShadersLite,
-            ),
-          ]);
-          break;
-        case SuperResolutionMode.quality:
-          await pp.command([
-            'change-list',
-            'glsl-shaders',
-            'set',
-            buildShadersAbsolutePath(
-              shaderAssetService.shadersDirectory.path,
-              useCompute ? mpvAnime4KShadersCompute : mpvAnime4KShaders,
-            ),
-          ]);
-          break;
-        case SuperResolutionMode.off:
-          await pp.command(['change-list', 'glsl-shaders', 'clr', '']);
-          break;
+    });
+  }
+
+  Future<void> _applyShaders(
+    _OwnedPlayer owner,
+    NativePlayer player,
+    SuperResolutionMode mode,
+  ) async {
+    // Manual quality and the initial automatic tier share the same pipeline.
+    final shader = mode == SuperResolutionMode.off
+        ? SuperResolutionShader.fragment
+        : SuperResolutionShader.fromStorageValue(
+            GStorage.getSetting(SettingsKeys.superResolutionShader),
+          );
+    final selection = (mode, shader);
+    if (owner.appliedShaders == selection) return;
+    final useCompute = shader == SuperResolutionShader.compute;
+    final shaders = switch (mode) {
+      SuperResolutionMode.off => null,
+      SuperResolutionMode.efficiency =>
+        useCompute ? mpvAnime4KShadersLiteCompute : mpvAnime4KShadersLite,
+      SuperResolutionMode.quality =>
+        useCompute ? mpvAnime4KShadersCompute : mpvAnime4KShaders,
+      SuperResolutionMode.ultimate =>
+        useCompute
+            ? mpvAnime4KShadersUltimateCompute
+            : mpvAnime4KShadersUltimate,
+      SuperResolutionMode.automatic => throw ArgumentError.value(mode),
+    };
+    await player.command([
+      'change-list',
+      'glsl-shaders',
+      if (shaders == null) ...[
+        'clr',
+        '',
+      ] else ...[
+        'set',
+        buildShadersAbsolutePath(
+          shaderAssetService.shadersDirectory.path,
+          shaders,
+        ),
+      ],
+    ], waitForInitialization: false);
+    owner.appliedShaders = selection;
+  }
+
+  void _stopAutomaticShaders() {
+    _autoShaderTimer?.cancel();
+    _autoShaderTimer = null;
+  }
+
+  void _startAutomaticShaders(Player player, NativePlayer nativePlayer) {
+    final adaptation = SuperResolutionAdaptation();
+    var sampleInProgress = false;
+
+    _autoShaderTimer = Timer.periodic(const Duration(seconds: 2), (
+      timer,
+    ) async {
+      if (sampleInProgress) return;
+      sampleInProgress = true;
+
+      bool isActive() =>
+          identical(_autoShaderTimer, timer) && isCurrentPlayer(player);
+      bool isPlaying() {
+        final state = player.state;
+        return state.playing && !state.buffering && !state.completed;
       }
-      superResolutionMode = mode;
-    } catch (e) {
-      KazumiLogger().w('PlayerController: failed to set shader', error: e);
+
+      Future<bool> canSample() async =>
+          isActive() &&
+          isPlaying() &&
+          await nativePlayer.getProperty(
+                'seeking',
+                waitForInitialization: false,
+              ) !=
+              'yes';
+
+      try {
+        if (!await canSample() || !isActive()) {
+          adaptation.resetSamples();
+          return;
+        }
+
+        final drops = int.tryParse(
+          await nativePlayer.getProperty(
+            'frame-drop-count',
+            waitForInitialization: false,
+          ),
+        );
+        final renderOverBudget = await _renderOverBudget(nativePlayer);
+        if (!await canSample() || !isActive()) {
+          adaptation.resetSamples();
+          return;
+        }
+
+        final nextMode = adaptation.sample(
+          droppedFrames: drops,
+          renderOverBudget: renderOverBudget,
+        );
+        if (nextMode == null) return;
+
+        // Serialize mutations without delaying manual selections behind a sample.
+        await _shaderWrites.run(() async {
+          if (!await canSample() || !isActive()) {
+            adaptation.resetSamples();
+            return;
+          }
+          await _applyShaders(_ownedPlayer!, nativePlayer, nextMode);
+          if (!isActive()) return;
+
+          KazumiLogger().i(
+            'PlayerController: automatic super resolution ${adaptation.mode.name} -> ${nextMode.name}',
+          );
+          adaptation.didApply(nextMode);
+          if (nextMode == SuperResolutionMode.off) _stopAutomaticShaders();
+        });
+      } catch (e) {
+        adaptation.resetSamples();
+        if (isActive()) {
+          KazumiLogger().w(
+            'PlayerController: automatic super resolution update failed',
+            error: e,
+          );
+        }
+      } finally {
+        sampleInProgress = false;
+      }
+    });
+  }
+
+  Future<bool> _renderOverBudget(NativePlayer player) async {
+    // Use fresh frames. Redrawing a frame may reuse the upscaled result.
+    // Backends without pass timing can still use the VO dropped-frame counter.
+    Future<String> read(String property) =>
+        player.getProperty(property, waitForInitialization: false);
+    final passes = int.tryParse(await read('vo-passes/fresh/count'));
+    if (passes == null || passes <= 0) return false;
+
+    final fps = double.tryParse(await read('estimated-vf-fps'));
+    final speed = double.tryParse(await read('speed'));
+    if (fps == null ||
+        !fps.isFinite ||
+        fps <= 0 ||
+        speed == null ||
+        !speed.isFinite ||
+        speed <= 0) {
+      return false;
     }
+
+    var renderNanoseconds = 0;
+    for (var pass = 0; pass < passes; pass++) {
+      final average = int.tryParse(await read('vo-passes/fresh/$pass/avg'));
+      if (average == null) return false;
+      renderNanoseconds += average;
+    }
+    // Leave some of the frame budget for decoding and presentation.
+    final frameBudgetNanoseconds = 1e9 / (fps * speed);
+    return renderNanoseconds >= frameBudgetNanoseconds * 0.9;
   }
 
   Future<void> setPlaybackSpeed(double playerSpeed) async {
@@ -530,8 +750,10 @@ abstract class _PlayerPlaybackController with Store {
     try {
       mediaPlayer!.setRate(playerSpeed);
     } catch (e) {
-      KazumiLogger()
-          .e('PlayerController: failed to set playback speed', error: e);
+      KazumiLogger().e(
+        'PlayerController: failed to set playback speed',
+        error: e,
+      );
     }
   }
 
@@ -616,6 +838,7 @@ abstract class _PlayerPlaybackController with Store {
   }
 
   Future<void> stop() async {
+    _stopAutomaticShaders();
     cachePolicy.stopWatching();
     final ownedPlayer = _ownedPlayer;
     _ownedPlayer = null;

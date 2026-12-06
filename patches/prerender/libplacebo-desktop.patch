@@ -1,0 +1,226 @@
+diff --git a/src/include/libplacebo/renderer.h b/src/include/libplacebo/renderer.h
+index e4d34ce..8715bda 100644
+--- a/src/include/libplacebo/renderer.h
++++ b/src/include/libplacebo/renderer.h
+@@ -903,6 +903,20 @@ PL_API bool pl_render_image_mix(pl_renderer rr, const struct pl_frame_mix *image
+                                 const struct pl_frame *target,
+                                 const struct pl_render_params *params);
+ 
++// Prepare the mix texture for one future frame without writing the target.
++PL_API bool pl_renderer_prepare_mix_frame(pl_renderer rr, const struct pl_frame *image,
++                                          uint64_t signature, const struct pl_frame *target,
++                                          const struct pl_render_params *params,
++                                          unsigned max_prepared);
++
++// Drop future-frame textures and release retained mixing allocations.
++PL_API void pl_renderer_release_prerender_cache(pl_renderer rr);
++
++// Logical bytes of live prepared textures and all retained mix textures.
++// Excludes driver padding, intermediate shader targets and decoded frames.
++PL_API unsigned pl_renderer_get_prerender_usage(pl_renderer rr, size_t *ready_bytes,
++                                                 size_t *mix_bytes);
++
+ // Analog of `pl_frame_infer` corresponding to `pl_render_image_mix`. This
+ // function will *not* mutate the frames contained in `mix`, and instead
+ // return an adjusted copy of the "reference" frame for that image mix in
+diff --git a/src/include/libplacebo/utils/frame_queue.h b/src/include/libplacebo/utils/frame_queue.h
+index bccef19..65a59c3 100644
+--- a/src/include/libplacebo/utils/frame_queue.h
++++ b/src/include/libplacebo/utils/frame_queue.h
+@@ -256,6 +256,10 @@ PL_API double pl_queue_pts_offset(pl_queue queue);
+ // it is done being used by the user.
+ PL_API bool pl_queue_peek(pl_queue queue, int idx, struct pl_source_frame *out);
+ 
++// Map a progressive queued frame without advancing the presentation PTS.
++PL_API bool pl_queue_map_preview(pl_queue queue, int idx, struct pl_frame *frame,
++                                  uint64_t *signature);
++
+ PL_API_END
+ 
+ #endif // LIBPLACEBO_FRAME_QUEUE_H
+diff --git a/src/renderer.c b/src/renderer.c
+index 960db4d..dc1cc5a 100644
+--- a/src/renderer.c
++++ b/src/renderer.c
+@@ -38,6 +38,7 @@ struct cached_frame {
+     pl_tex tex;
+     int comps;
+     bool evict; // for garbage collection
++    bool prepared;
+ };
+ 
+ struct sampler {
+@@ -4075,10 +4076,12 @@ static struct pl_motion_estimate_frame interp_frame(const struct cached_frame *f
+     return frame;
+ }
+ 
+-bool pl_render_image_mix(pl_renderer rr, const struct pl_frame_mix *images,
+-                         const struct pl_frame *ptarget,
+-                         const struct pl_render_params *params)
++static bool render_image_mix(pl_renderer rr, const struct pl_frame_mix *images,
++                             const struct pl_frame *ptarget,
++                             const struct pl_render_params *params,
++                              unsigned max_prepared)
+ {
++    bool prepare = max_prepared > 0;
+     if (!images->num_frames)
+         return pl_render_image(rr, NULL, ptarget, params);
+ 
+@@ -4123,10 +4126,31 @@ restart: ;
+     float weights[MAX_MIX_FRAMES];
+     float wsum = 0.0;
+ 
+-    // Garbage collect the cache by evicting all frames from the cache that are
+-    // not determined to still be required
+-    for (int i = 0; i < rr->frames.num; i++)
+-        rr->frames.elem[i].evict = true;
++    // Retire stale lookahead entries even when the normal render bypasses
++    // frame mixing. Bound the number of retained future textures.
++    uint64_t signature = images->signatures[0];
++    unsigned prepared = 0;
++    for (int i = rr->frames.num - 1; i >= 0; i--) {
++        struct cached_frame *f = &rr->frames.elem[i];
++        if (!f->prepared)
++            continue;
++        if ((!prepare && f->signature < signature) ||
++            (prepare && f->signature != signature && ++prepared >= max_prepared))
++        {
++            if (f->tex)
++                PL_ARRAY_APPEND(rr, rr->frame_fbos, f->tex);
++            PL_ARRAY_REMOVE_AT(rr->frames, i);
++        }
++    }
++
++    // Mark old mixing entries for collection after a normal draw.
++    if (!prepare) {
++        uint64_t oldest = images->signatures[0];
++        for (int i = 0; i < rr->frames.num; i++) {
++            struct cached_frame *f = &rr->frames.elem[i];
++            f->evict = !f->prepared || f->signature < oldest;
++        }
++    }
+ 
+     // Blur frame mixer according to vsync ratio (source / display)
+     struct pl_filter_config mixer;
+@@ -4249,7 +4273,8 @@ retry:
+             continue;
+         }
+ 
+-        bool skip_cache = single_frame && (params->skip_caching_single_frame || par_info.trivial);
++        bool skip_cache = !prepare && single_frame &&
++                          (params->skip_caching_single_frame || par_info.trivial);
+         if (!f && skip_cache) {
+             PL_TRACE(rr, "Single frame not found in cache, bypassing");
+             goto fallback;
+@@ -4395,6 +4420,15 @@ inter_pass_error:
+                 goto fail;
+         }
+ 
++        if (prepare) {
++            f->prepared = true;
++            pass_uninit(&pass);
++            return true;
++        }
++        if (f->prepared && can_reuse)
++            PL_DEBUG(rr, "BENCH_CACHE_HIT signature=0x%llx", (unsigned long long) sig);
++        f->prepared = false;
++
+         pl_assert(fidx < MAX_MIX_FRAMES);
+         frames[fidx] = *f;
+         weights[fidx] = weight;
+@@ -4560,12 +4594,70 @@ fail:
+ 
+ fallback:
+     pass_uninit(&pass);
+-    return pl_render_image(rr, refimg, ptarget, params);
++    return !prepare && pl_render_image(rr, refimg, ptarget, params);
+ 
+ error: // for parameter validation failures
+     return false;
+ }
+ 
++bool pl_render_image_mix(pl_renderer rr, const struct pl_frame_mix *images,
++                         const struct pl_frame *target,
++                         const struct pl_render_params *params)
++{
++    return render_image_mix(rr, images, target, params, 0);
++}
++
++bool pl_renderer_prepare_mix_frame(pl_renderer rr, const struct pl_frame *image,
++                                   uint64_t signature, const struct pl_frame *target,
++                                   const struct pl_render_params *params,
++                                   unsigned max_prepared)
++{
++    if (!max_prepared)
++        return false;
++    struct pl_frame_mix mix = {
++        .num_frames = 1,
++        .frames = &image,
++        .signatures = &signature,
++        .timestamps = (const double[]) {0.0},
++        .vsync_duration = 1.0,
++    };
++    return render_image_mix(rr, &mix, target, params, max_prepared);
++}
++
++void pl_renderer_release_prerender_cache(pl_renderer rr)
++{
++    pl_renderer_flush_cache(rr);
++    for (int i = 0; i < rr->frame_fbos.num; i++)
++        pl_tex_destroy(rr->gpu, &rr->frame_fbos.elem[i]);
++    rr->frame_fbos.num = 0;
++}
++
++static size_t mix_texture_bytes(pl_tex tex)
++{
++    if (!tex)
++        return 0;
++    return (size_t) tex->params.w * tex->params.h * tex->params.format->texel_size;
++}
++
++unsigned pl_renderer_get_prerender_usage(pl_renderer rr, size_t *ready_bytes,
++                                          size_t *mix_bytes)
++{
++    *ready_bytes = *mix_bytes = 0;
++    unsigned ready = 0;
++    for (int i = 0; i < rr->frames.num; i++) {
++        const struct cached_frame *frame = &rr->frames.elem[i];
++        size_t bytes = mix_texture_bytes(frame->tex);
++        *mix_bytes += bytes;
++        if (frame->prepared && bytes) {
++            *ready_bytes += bytes;
++            ready++;
++        }
++    }
++    for (int i = 0; i < rr->frame_fbos.num; i++)
++        *mix_bytes += mix_texture_bytes(rr->frame_fbos.elem[i]);
++    return ready;
++}
++
+ void pl_frames_infer_mix(pl_renderer rr, const struct pl_frame_mix *mix,
+                          struct pl_frame *target, struct pl_frame *out_ref)
+ {
+diff --git a/src/utils/frame_queue.c b/src/utils/frame_queue.c
+index c89cbee..b9be4d8 100644
+--- a/src/utils/frame_queue.c
++++ b/src/utils/frame_queue.c
+@@ -1135,3 +1135,19 @@ bool pl_queue_peek(pl_queue p, int idx, struct pl_source_frame *out)
+     pl_mutex_unlock(&p->lock_weak);
+     return ok;
+ }
++
++bool pl_queue_map_preview(pl_queue p, int idx, struct pl_frame *frame,
++                          uint64_t *signature)
++{
++    pl_mutex_lock(&p->lock_strong);
++    pl_mutex_lock(&p->lock_weak);
++    struct entry *entry = idx >= 0 && idx < p->queue.num ? p->queue.elem[idx] : NULL;
++    bool ok = entry && !entry->field && map_entry(p, entry);
++    if (ok) {
++        *frame = entry->frame;
++        *signature = entry->signature;
++    }
++    pl_mutex_unlock(&p->lock_weak);
++    pl_mutex_unlock(&p->lock_strong);
++    return ok;
++}

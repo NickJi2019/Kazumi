@@ -11,10 +11,12 @@ class SuperResolutionDialog extends StatefulWidget {
     super.key,
     required this.mode,
     required this.shader,
+    required this.disableWarning,
   });
 
   final SuperResolutionMode mode;
   final SuperResolutionShader shader;
+  final bool disableWarning;
 
   @override
   State<SuperResolutionDialog> createState() => _SuperResolutionDialogState();
@@ -25,8 +27,10 @@ class _SuperResolutionDialogState extends State<SuperResolutionDialog> {
   late SuperResolutionShader _shader = widget.shader;
 
   bool get _showWarning =>
-      _mode == SuperResolutionMode.quality &&
-      widget.mode != SuperResolutionMode.quality;
+      !widget.disableWarning &&
+      (_mode == SuperResolutionMode.quality ||
+          _mode == SuperResolutionMode.ultimate) &&
+      _mode != widget.mode;
 
   @override
   Widget build(BuildContext context) {
@@ -79,14 +83,29 @@ class _SuperResolutionDialogState extends State<SuperResolutionDialog> {
               ],
             ),
             const SizedBox(height: 8),
-            ConnectedButtonGroup<SuperResolutionMode>(
-              color: colors.surfaceContainerHighest,
-              segments: [
-                for (final mode in SuperResolutionMode.values)
-                  ButtonSegment(value: mode, label: Text(mode.label)),
-              ],
-              selected: _mode,
-              onSelected: (mode) => setState(() => _mode = mode),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                Widget group(Iterable<SuperResolutionMode> modes) =>
+                    ConnectedButtonGroup<SuperResolutionMode>(
+                      color: colors.surfaceContainerHighest,
+                      segments: [
+                        for (final mode in modes)
+                          ButtonSegment(value: mode, label: Text(mode.label)),
+                      ],
+                      selected: _mode,
+                      onSelected: (mode) => setState(() => _mode = mode),
+                    );
+                final modes = SuperResolutionMode.values;
+                final labelWidth =
+                    MediaQuery.textScalerOf(context).scale(42) + 20;
+                if (constraints.maxWidth >= modes.length * labelWidth) {
+                  return group(modes);
+                }
+                return Column(
+                  spacing: 4,
+                  children: [group(modes.take(3)), group(modes.skip(3))],
+                );
+              },
             ),
             AnimatedSize(
               duration: const Duration(milliseconds: 250),
@@ -149,8 +168,9 @@ class _SuperResolutionDialogState extends State<SuperResolutionDialog> {
         ),
         FilledButton(
           style: buttonStyle,
-          onPressed: () => Navigator.of(context)
-              .pop<SuperResolutionSelection>((_mode, _shader)),
+          onPressed: () =>
+              Navigator.of(context)
+                  .pop<SuperResolutionSelection>((_mode, _shader)),
           child: const Text('应用'),
         ),
       ],

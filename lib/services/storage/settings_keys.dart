@@ -413,9 +413,39 @@ class SettingsKeys {
     1,
     group: SettingGroup.player,
   );
+  static const superResolutionPrerender = SettingKey<bool>(
+    _SettingBoxKey.superResolutionPrerender,
+    false,
+    group: SettingGroup.player,
+  );
+  static const superResolutionPrerenderAuto = SettingKey<bool>(
+    _SettingBoxKey.superResolutionPrerenderAuto,
+    false,
+    group: SettingGroup.player,
+  );
+  static const superResolutionPrerenderBudgetMiB = SettingKey<int>(
+    _SettingBoxKey.superResolutionPrerenderBudgetMiB,
+    0,
+    group: SettingGroup.player,
+  );
+  static const superResolutionPrerenderWindowMs = SettingKey<int>(
+    _SettingBoxKey.superResolutionPrerenderWindowMs,
+    0,
+    group: SettingGroup.player,
+  );
+  static const superResolutionPrerenderDepth = SettingKey<int>(
+    _SettingBoxKey.superResolutionPrerenderDepth,
+    2,
+    group: SettingGroup.player,
+  );
   static const superResolutionShader = SettingKey<int>(
     'superResolutionShader',
     1,
+    group: SettingGroup.player,
+  );
+  static const disableSuperResolutionWarning = SettingKey<bool>(
+    _SettingBoxKey.disableSuperResolutionWarning,
+    false,
     group: SettingGroup.player,
   );
   static const playerDisableAnimations = SettingKey<bool>(
@@ -655,7 +685,13 @@ class SettingsKeys {
     androidVideoRenderer,
     androidAutoEnterPIP,
     defaultSuperResolutionMode,
+    superResolutionPrerender,
+    superResolutionPrerenderDepth,
+    superResolutionPrerenderWindowMs,
+    superResolutionPrerenderBudgetMiB,
+    superResolutionPrerenderAuto,
     superResolutionShader,
+    disableSuperResolutionWarning,
     playerDisableAnimations,
     playerLogLevel,
     timelineNotShowAbandonedBangumis,
@@ -765,6 +801,12 @@ class _SettingBoxKey {
       androidVideoRenderer = 'androidVideoRenderer',
       androidAutoEnterPIP = 'androidAutoEnterPIP',
       defaultSuperResolutionMode = 'defaultSuperResolutionType',
+      superResolutionPrerender = 'superResolutionPrerender',
+      superResolutionPrerenderDepth = 'superResolutionPrerenderDepth',
+      superResolutionPrerenderWindowMs = 'superResolutionPrerenderWindowMs',
+      superResolutionPrerenderBudgetMiB = 'superResolutionPrerenderBudgetMiB',
+      superResolutionPrerenderAuto = 'superResolutionPrerenderAuto',
+      disableSuperResolutionWarning = 'superResolutionWarn',
       playerDisableAnimations = 'playerDisableAnimations',
       playerLogLevel = 'playerLogLevel',
       timelineNotShowAbandonedBangumis = 'timelineNotShowAbandonedBangumis',

@@ -1,0 +1,594 @@
+diff --git a/player/core.h b/player/core.h
+index 2889d35..724c239 100644
+--- a/player/core.h
++++ b/player/core.h
+@@ -337,7 +337,7 @@ typedef struct MPContext {
+     struct vo *video_out;
+     // next_frame[0] is the next frame, next_frame[1] the one after that.
+     // The +1 is for adding 1 additional frame in backstep mode.
+-    struct mp_image *next_frames[VO_MAX_REQ_FRAMES + 1];
++    struct mp_image **next_frames;
+     int num_next_frames;
+     struct mp_image *saved_frame;   // for hrseek_lastframe and hrseek_backstep
+ 
+diff --git a/player/video.c b/player/video.c
+index 6043022..29e9173 100644
+--- a/player/video.c
++++ b/player/video.c
+@@ -444,7 +444,7 @@ static int get_req_frames(struct MPContext *mpctx, bool eof)
+         return min;
+ 
+     int req = vo_get_num_req_frames(mpctx->video_out);
+-    return MPCLAMP(req, min, MP_ARRAY_SIZE(mpctx->next_frames) - 1);
++    return MPMAX(req, min);
+ }
+ 
+ // Whether it's fine to call add_new_frame() now.
+@@ -456,9 +456,8 @@ static bool needs_new_frame(struct MPContext *mpctx)
+ // Queue a frame to mpctx->next_frames[]. Call only if needs_new_frame() signals ok.
+ static void add_new_frame(struct MPContext *mpctx, struct mp_image *frame)
+ {
+-    mp_assert(mpctx->num_next_frames < MP_ARRAY_SIZE(mpctx->next_frames));
+     mp_assert(frame);
+-    mpctx->next_frames[mpctx->num_next_frames++] = frame;
++    MP_TARRAY_APPEND(mpctx, mpctx->next_frames, mpctx->num_next_frames, frame);
+     if (mpctx->num_next_frames == 1)
+         handle_new_frame(mpctx);
+ }
+@@ -1265,7 +1264,7 @@ void write_video(struct MPContext *mpctx)
+     calculate_frame_duration(mpctx);
+ 
+     int req = vo_get_num_req_frames(mpctx->video_out);
+-    mp_assert(req >= 1 && req <= VO_MAX_REQ_FRAMES);
++    mp_assert(req >= 1);
+     struct vo_frame dummy = {
+         .pts = pts,
+         .duration = -1,
+@@ -1274,8 +1273,7 @@ void write_video(struct MPContext *mpctx)
+         .num_frames = MPMIN(mpctx->num_next_frames, req),
+         .num_vsyncs = 1,
+     };
+-    for (int n = 0; n < dummy.num_frames; n++)
+-        dummy.frames[n] = mpctx->next_frames[n];
++    dummy.frames = mpctx->next_frames;
+     struct vo_frame *frame = vo_frame_ref(&dummy);
+ 
+     double diff = mpctx->past_frames[0].approx_duration;
+diff --git a/video/filter/vf_gpu.c b/video/filter/vf_gpu.c
+index 29ad46a..272043e 100644
+--- a/video/filter/vf_gpu.c
++++ b/video/filter/vf_gpu.c
+@@ -115,7 +115,7 @@ static struct mp_image *gpu_render_frame(struct mp_filter *f, struct mp_image *i
+         .num_vsyncs = 1,
+         .current = in,
+         .num_frames = 1,
+-        .frames = {in},
++        .frames = (struct mp_image *[]){in},
+         .frame_id = ++(priv->next_frame_id),
+     };
+ 
+diff --git a/video/out/gpu_next/prerender_memory.h b/video/out/gpu_next/prerender_memory.h
+new file mode 100644
+index 0000000..39743b5
+--- /dev/null
++++ b/video/out/gpu_next/prerender_memory.h
+@@ -0,0 +1,57 @@
++#ifndef MP_PRERENDER_MEMORY_H
++#define MP_PRERENDER_MEMORY_H
++
++#ifdef __APPLE__
++#include <mach/mach.h>
++#elif defined(_WIN32) && defined(PL_HAVE_D3D11)
++#include <d3d11.h>
++#include <dxgi1_4.h>
++#include <libplacebo/d3d11.h>
++#endif
++
++static inline bool prerender_memory_available(pl_gpu gpu, uint64_t *available)
++{
++#ifdef __APPLE__
++    (void) gpu;
++    mach_port_t host = mach_host_self();
++    vm_statistics64_data_t stats = {0};
++    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
++    vm_size_t page = 0;
++    bool ok = host_page_size(host, &page) == KERN_SUCCESS &&
++              host_statistics64(host, HOST_VM_INFO64, (host_info64_t) &stats,
++                                &count) == KERN_SUCCESS;
++    mach_port_deallocate(mach_task_self(), host);
++    if (ok) {
++        // System-wide free and reclaimable inactive pages. Metal's per-device
++        // allocation counters do not account for this CGL renderer's textures.
++        *available = ((uint64_t) stats.free_count + stats.inactive_count) * page;
++    }
++    return ok;
++#elif defined(_WIN32) && defined(PL_HAVE_D3D11)
++    pl_d3d11 d3d = pl_d3d11_get(gpu);
++    IDXGIDevice *dev = NULL;
++    IDXGIAdapter *adapter = NULL;
++    IDXGIAdapter3 *budget = NULL;
++    DXGI_QUERY_VIDEO_MEMORY_INFO mem = {0};
++    bool ok = d3d &&
++        SUCCEEDED(ID3D11Device_QueryInterface(d3d->device, &IID_IDXGIDevice,
++                                             (void **) &dev)) &&
++        SUCCEEDED(IDXGIDevice_GetAdapter(dev, &adapter)) &&
++        SUCCEEDED(IDXGIAdapter_QueryInterface(adapter, &IID_IDXGIAdapter3,
++                                              (void **) &budget)) &&
++        SUCCEEDED(IDXGIAdapter3_QueryVideoMemoryInfo(budget, 0,
++                         DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mem));
++    if (budget) IDXGIAdapter3_Release(budget);
++    if (adapter) IDXGIAdapter_Release(adapter);
++    if (dev) IDXGIDevice_Release(dev);
++    if (ok)
++        *available = mem.Budget > mem.CurrentUsage ? mem.Budget - mem.CurrentUsage : 0;
++    return ok;
++#else
++    (void) gpu;
++    (void) available;
++    return false;
++#endif
++}
++
++#endif
+diff --git a/video/out/gpu_next/prerender_policy.h b/video/out/gpu_next/prerender_policy.h
+new file mode 100644
+index 0000000..715a6a6
+--- /dev/null
++++ b/video/out/gpu_next/prerender_policy.h
+@@ -0,0 +1,74 @@
++#ifndef MP_PRERENDER_POLICY_H
++#define MP_PRERENDER_POLICY_H
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <limits.h>
++
++struct prerender_policy {
++    int depth;
++    unsigned stable;
++    unsigned busy;
++};
++
++static inline int prerender_choose_depth(struct prerender_policy *s,
++    double source_period, int64_t frame_ns, int64_t gpu_ns, unsigned ready,
++    size_t frame_bytes, size_t ready_bytes, size_t overhead_bytes, bool late,
++    size_t user_budget, double lookahead_seconds, bool memory_known,
++    uint64_t available_bytes)
++{
++    uint64_t slots = frame_bytes ? (uint64_t) INT_MAX - 1 : 0;
++    if (slots && user_budget) {
++        uint64_t user_slots = overhead_bytes < user_budget ?
++                              (user_budget - overhead_bytes) / frame_bytes : 0;
++        if (user_slots < slots)
++            slots = user_slots;
++    }
++    if (slots && memory_known) {
++        uint64_t capacity = available_bytes > UINT64_MAX - ready_bytes ?
++                            UINT64_MAX : available_bytes + ready_bytes;
++        uint64_t memory_slots = available_bytes ? capacity / frame_bytes : 0;
++        if (memory_slots < slots)
++            slots = memory_slots;
++    }
++    if (lookahead_seconds > 0 && source_period > 0) {
++        double window_slots = lookahead_seconds / source_period;
++        if (window_slots < slots)
++            slots = (uint64_t) window_slots;
++    }
++
++    int max_depth = (int) slots;
++    if (s->depth > max_depth)
++        s->depth = max_depth;
++    if (!max_depth || frame_ns <= 0) {
++        s->stable = s->busy = 0;
++        return 0;
++    }
++
++    if (!s->depth)
++        s->depth = max_depth >= 2 ? 2 : 1;
++    if (late || (gpu_ns > 0 && gpu_ns > frame_ns * 0.85)) {
++        s->stable = 0;
++        if (++s->busy >= 4) {
++            if (s->depth > 1)
++                s->depth--;
++            s->busy = 0;
++        }
++    } else {
++        s->busy = 0;
++        if (gpu_ns > 0 && gpu_ns <= frame_ns * 0.65 &&
++            ready + 1 >= (unsigned) s->depth) {
++            if (++s->stable >= 24) {
++                if (s->depth < max_depth)
++                    s->depth++;
++                s->stable = 0;
++            }
++        } else {
++            s->stable = 0;
++        }
++    }
++    return s->depth;
++}
++
++#endif
+diff --git a/video/out/vo.c b/video/out/vo.c
+index b6beb26..76d88bb 100644
+--- a/video/out/vo.c
++++ b/video/out/vo.c
+@@ -171,7 +171,7 @@ struct vo_internal {
+     struct vo_frame *frame_queued;  // should be drawn next
+     int req_frames;                 // VO's requested value of num_frames
+     int frame_refs;                 // max frames the VO may reference at once
+-    uint64_t current_frame_id;
++    uint64_t current_frame_id, last_lookahead_id;
+ 
+     double display_fps;
+     double reported_display_fps;
+@@ -702,7 +702,7 @@ static void forget_frames(struct vo *vo)
+     in->delayed_count = 0;
+     talloc_free(in->frame_queued);
+     in->frame_queued = NULL;
+-    in->current_frame_id += VO_MAX_REQ_FRAMES + 1;
++    in->current_frame_id = MPMAX(in->current_frame_id, in->last_lookahead_id);
+     // don't unref current_frame; we always want to be able to redraw it
+     if (in->current_frame) {
+         in->current_frame->num_vsyncs = 0; // but reset future repeats
+@@ -882,6 +882,8 @@ void vo_queue_frame(struct vo *vo, struct vo_frame *frame)
+            (!in->current_frame || in->current_frame->num_vsyncs < 1));
+     in->hasframe = true;
+     frame->frame_id = ++(in->current_frame_id);
++    in->last_lookahead_id = MPMAX(in->last_lookahead_id,
++                                 frame->frame_id + MPMAX(0, frame->num_frames - 1));
+     in->frame_queued = frame;
+     in->wakeup_pts = frame->display_synced
+                    ? 0 : frame->pts + MPMAX(frame->duration, 0);
+@@ -1338,8 +1340,8 @@ void vo_set_queue_params(struct vo *vo, int64_t offset_ns, int num_req_frames,
+     struct vo_internal *in = vo->in;
+     mp_mutex_lock(&in->lock);
+     in->flip_queue_offset = offset_ns;
+-    in->req_frames = MPCLAMP(num_req_frames, 1, VO_MAX_REQ_FRAMES);
+-    in->frame_refs = MPCLAMP(num_frame_refs, in->req_frames, 2 * VO_MAX_REQ_FRAMES);
++    in->req_frames = MPMAX(num_req_frames, 1);
++    in->frame_refs = MPMAX(num_frame_refs, in->req_frames);
+     mp_mutex_unlock(&in->lock);
+ }
+ 
+@@ -1509,6 +1511,7 @@ struct vo_frame *vo_frame_ref(struct vo_frame *frame)
+     struct vo_frame *new = talloc_ptrtype(NULL, new);
+     talloc_set_destructor(new, destroy_frame);
+     *new = *frame;
++    new->frames = talloc_array(new, struct mp_image *, frame->num_frames);
+     for (int n = 0; n < frame->num_frames; n++)
+         new->frames[n] = mp_image_new_ref(frame->frames[n]);
+     new->current = new->num_frames ? new->frames[0] : NULL;
+diff --git a/video/out/vo.h b/video/out/vo.h
+index f24918d..52c9af8 100644
+--- a/video/out/vo.h
++++ b/video/out/vo.h
+@@ -273,7 +273,7 @@ struct vo_frame {
+     // Note that some future frames may never be sent as current frame to the
+     // VO if frames are dropped.
+     int num_frames;
+-    struct mp_image *frames[VO_MAX_REQ_FRAMES];
++    struct mp_image **frames;
+     // Speed unadjusted, approximate frame duration inferred from past frames
+     double approx_duration;
+     // ID for frames[0] (== current). If current==NULL, the number is
+diff --git a/video/out/vo_gpu_next.c b/video/out/vo_gpu_next.c
+index bd3d1aa..d634234 100644
+--- a/video/out/vo_gpu_next.c
++++ b/video/out/vo_gpu_next.c
+@@ -27,8 +27,10 @@
+ #include <libplacebo/shaders/icc.h>
+ #include <libplacebo/utils/libav.h>
+ #include <libplacebo/utils/frame_queue.h>
++#include "gpu_next/prerender_memory.h"
+ 
+ #include "config.h"
++#include "gpu_next/prerender_policy.h"
+ #include "common/common.h"
+ #include "common/stats.h"
+ #include "misc/io_utils.h"
+@@ -178,6 +180,23 @@ struct priv {
+     struct frame_info perf_redraw;
+ 
+     struct mp_image_params target_params;
++
++    pl_tex prerender_target;
++    struct pl_frame prerender_layout;
++    struct pl_render_params prerender_params;
++    double prerender_pts;
++    uint64_t prerender_last_id;
++    int64_t prerender_deadline;
++    int64_t prerender_cost;
++    unsigned prerender_budget_misses;
++    int prerender_count;
++    int prerender_effective_depth;
++    struct prerender_policy prerender_policy;
++    int64_t prerender_memory_poll_ns;
++    uint64_t prerender_available_bytes;
++    bool prerender_memory_known;
++    int64_t benchmark_due;
++    double benchmark_pts;
+ };
+ 
+ static void update_render_options(struct vo *vo);
+@@ -191,6 +210,11 @@ struct gl_next_opts {
+     float background_blur_radius;
+     float corner_rounding;
+     bool inter_preserve;
++    int prerender_frames;
++    bool prerender_auto;
++    int prerender_budget_mib;
++    double prerender_window_ms;
++    bool prerender_benchmark;
+     struct user_lut lut;
+     struct user_lut image_lut;
+     struct user_lut target_lut;
+@@ -216,6 +240,11 @@ const struct m_sub_options gl_next_conf = {
+         {"image-subs-hdr-peak", OPT_CHOICE(image_subs_hdr_peak, {"sdr", PL_COLOR_SDR_WHITE},
+             {"video", -1}, {"video-static", -2}, {"video-dynamic", -3}),  M_RANGE(10, 10000)},
+         {"allow-delayed-peak-detect", OPT_BOOL(delayed_peak)},
++        {"gpu-next-prerender", OPT_INT(prerender_frames), M_RANGE(0, INT_MAX - 1)},
++        {"gpu-next-prerender-auto", OPT_BOOL(prerender_auto)},
++        {"gpu-next-prerender-budget-mib", OPT_INT(prerender_budget_mib), M_RANGE(0, INT_MAX)},
++        {"gpu-next-prerender-window-ms", OPT_DOUBLE(prerender_window_ms), M_RANGE(0, INT_MAX)},
++        {"gpu-next-prerender-benchmark", OPT_BOOL(prerender_benchmark)},
+         {"border-background", OPT_CHOICE(border_background,
+             {"none",  BACKGROUND_NONE},
+             {"color", BACKGROUND_COLOR},
+@@ -557,6 +586,7 @@ static void update_overlays(struct vo *vo, struct mp_osd_res res,
+ }
+ 
+ struct frame_priv {
++    uint64_t frame_id;
+     struct vo *vo;
+     struct osd_state subs;
+     uint64_t osd_sync;
+@@ -1160,8 +1190,15 @@ static void update_options(struct vo *vo)
+     pl_options pars = p->pars;
+     bool changed = m_config_cache_update(p->opts_cache);
+     changed = m_config_cache_update(p->next_opts_cache) || changed;
+-    if (changed)
++    if (changed) {
++        p->prerender_last_id = 0;
++        p->prerender_cost = 0;
++        p->prerender_budget_misses = 0;
++        p->prerender_policy = (struct prerender_policy){0};
++        if (p->prerender_target)
++            p->flush_cache = true;
+         update_render_options(vo);
++    }
+ 
+     update_lut(p, &p->next_opts->lut);
+     pars->params.lut = p->next_opts->lut.lut;
+@@ -1348,6 +1385,12 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
+ 
+     struct pl_render_params params = pars->params;
+     const struct gl_video_opts *opts = p->opts_cache->opts;
++    p->prerender_count = 0;
++    p->prerender_effective_depth = 0;
++    p->benchmark_due = p->next_opts->prerender_benchmark && frame->current &&
++                       !frame->redraw && !frame->repeat ? frame->pts : 0;
++    if (p->benchmark_due)
++        p->benchmark_pts = frame->current->pts;
+     bool will_redraw = frame->display_synced && frame->num_vsyncs > 1;
+     bool cache_frame = will_redraw || frame->still || p->paused;
+     bool can_interpolate = opts->interpolation && frame->display_synced &&
+@@ -1404,6 +1447,7 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
+             pl_queue_reset(p->queue);
+             p->last_pts = 0.0;
+             p->last_id = 0;
++            p->prerender_last_id = 0;
+             p->want_reset = false;
+             p->flush_cache = true;
+         }
+@@ -1420,6 +1464,7 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
+         struct frame_priv *fp = talloc_zero(mpi, struct frame_priv);
+         mpi->priv = fp;
+         fp->vo = vo;
++        fp->frame_id = id;
+ 
+         pl_queue_push(p->queue, &(struct pl_source_frame) {
+             .pts = mpi->pts,
+@@ -1778,6 +1823,80 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
+     mp_mutex_unlock(&vo->params_mutex);
+ 
+     p->is_interpolated = pts_offset != 0 && mix.num_frames > 1;
++
++    // Restrict lookahead to static SDR shader chains with timed presentation.
++    // Subtitle/OSD composition stays on the normal presentation path.
++    if (p->next_opts->prerender_frames && params.num_hooks &&
++        !params.frame_mixer && !opts->blend_subs && !p->paused &&
++        !frame->still && !frame->redraw && !frame->repeat &&
++        !frame->display_synced && frame->pts > 0 && frame->duration > 0 &&
++        frame->num_frames > 1 && !frame->current->params.vflip &&
++        !pl_color_transfer_is_hdr(frame->current->params.color.transfer) &&
++        !pl_color_transfer_is_hdr(target.color.transfer) &&
++        !p->want_seek_reset && !p->want_reset &&
++        target.num_planes == 1 && !target.acquire && !target.release)
++    {
++        // Swapchain wrappers can expose an unsized default-framebuffer format.
++        // The cache uses its own intermediate format, so a regular RGBA
++        // texture with the same geometry is enough to describe the target.
++        pl_fmt fmt = pl_find_fmt(gpu, PL_FMT_UNORM, 4, 8, 0,
++                                 PL_FMT_CAP_RENDERABLE | PL_FMT_CAP_SAMPLEABLE);
++        if (fmt && pl_tex_recreate(gpu, &p->prerender_target, pl_tex_params(
++            .w = swframe.fbo->params.w,
++            .h = swframe.fbo->params.h,
++            .format = fmt,
++            .renderable = true,
++        ))) {
++            p->prerender_layout = target;
++            p->prerender_layout.planes[0].texture = p->prerender_target;
++            p->prerender_layout.overlays = NULL;
++            p->prerender_layout.num_overlays = 0;
++            p->prerender_params = params;
++            p->prerender_params.info_callback = NULL;
++            p->prerender_params.info_priv = NULL;
++            p->prerender_pts = frame->current->pts;
++            p->prerender_deadline = frame->pts + frame->duration;
++            int depth = p->next_opts->prerender_frames;
++            if (p->next_opts->prerender_auto) {
++                size_t ready_bytes, mix_bytes;
++                unsigned ready = pl_renderer_get_prerender_usage(
++                    p->rr, &ready_bytes, &mix_bytes);
++                size_t pixels = (size_t) (int) fabsf(pl_rect_w(target.crop)) *
++                                (int) fabsf(pl_rect_h(target.crop));
++                size_t scratch = (size_t) p->prerender_target->params.w *
++                                 p->prerender_target->params.h * fmt->texel_size;
++                size_t bytes_per_frame = ready ? ready_bytes / ready : pixels * 8;
++                int64_t now = mp_time_ns();
++                if (now >= p->prerender_memory_poll_ns) {
++                    p->prerender_memory_known = prerender_memory_available(
++                        p->gpu, &p->prerender_available_bytes);
++                    p->prerender_memory_poll_ns = now + 500000000;
++                    if (p->next_opts->prerender_benchmark)
++                        MP_DBG(p, "BENCH_HEADROOM known=%d bytes=%"PRIu64"\n",
++                               p->prerender_memory_known, p->prerender_available_bytes);
++                }
++                double source_period = frame->approx_duration;
++                if (frame->num_frames > 1 &&
++                    frame->frames[1]->pts > frame->current->pts)
++                    source_period = frame->frames[1]->pts - frame->current->pts;
++                int old_depth = p->prerender_policy.depth;
++                depth = prerender_choose_depth(&p->prerender_policy,
++                    source_period, frame->duration, p->prerender_cost,
++                    ready, bytes_per_frame, ready_bytes, mix_bytes - ready_bytes + scratch,
++                    now > frame->pts + frame->duration / 4,
++                    (size_t) p->next_opts->prerender_budget_mib * 1048576,
++                    p->next_opts->prerender_window_ms / 1000.0,
++                    p->prerender_memory_known, p->prerender_available_bytes);
++                if (depth < old_depth) {
++                    pl_renderer_release_prerender_cache(p->rr);
++                    p->prerender_last_id = 0;
++                }
++            }
++            p->prerender_effective_depth = depth;
++            p->prerender_count = MPMIN(depth, frame->num_frames - 1);
++        }
++    }
++
+     valid = true;
+     // fall through
+ 
+@@ -1790,6 +1909,58 @@ done:
+     return VO_TRUE;
+ }
+ 
++static void prerender_future_frames(struct priv *p)
++{
++    int future = 0;
++    int total = pl_queue_num_frames(p->queue);
++    for (int i = 0; i < total && future < p->prerender_count; i++) {
++        struct pl_source_frame src;
++        if (!pl_queue_peek(p->queue, i, &src) || src.pts <= p->prerender_pts)
++            continue;
++        if (p->next_opts->prerender_auto && p->next_opts->prerender_window_ms > 0 &&
++            src.pts - p->prerender_pts > p->next_opts->prerender_window_ms / 1000.0)
++            break;
++        future++;
++        int64_t start = mp_time_ns();
++        // A cold shader compile or a transient stall should not permanently
++        // suppress lookahead. Only lower the estimate during timely playback.
++        int64_t remaining = p->prerender_deadline - start;
++        if (remaining < MPMAX(p->prerender_cost, 2000000) + 3000000) {
++            if (remaining >= 8000000 && ++p->prerender_budget_misses >= 24) {
++                p->prerender_cost = p->prerender_cost * 3 / 4;
++                p->prerender_budget_misses = 0;
++            }
++            break;
++        }
++        p->prerender_budget_misses = 0;
++
++        struct pl_frame image;
++        uint64_t signature;
++        if (!pl_queue_map_preview(p->queue, i, &image, &signature))
++            break;
++        // Only access frame data after the queue confirms a live mapping.
++        struct mp_image *mpi = image.user_data;
++        struct frame_priv *fp = mpi->priv;
++        if (fp->frame_id <= p->prerender_last_id || mpi->params.vflip ||
++            pl_color_transfer_is_hdr(mpi->params.color.transfer))
++            continue;
++        apply_crop(&image, p->src, mpi->params.w, mpi->params.h);
++        if (!pl_renderer_prepare_mix_frame(p->rr, &image, signature,
++                                          &p->prerender_layout, &p->prerender_params,
++                                          p->prerender_effective_depth))
++            break;
++
++        // Completion is measured on the GPU, not at dispatch submission.
++        pl_gpu_finish(p->gpu);
++        p->prerender_cost = mp_time_ns() - start;
++        p->prerender_last_id = fp->frame_id;
++        if (p->next_opts->prerender_benchmark)
++            MP_DBG(p, "BENCH_READY pts=%.6f ready=%"PRId64" work=%"PRId64"\n",
++                   src.pts, mp_time_ns(), p->prerender_cost);
++    }
++    p->prerender_count = 0;
++}
++
+ static void flip_page(struct vo *vo)
+ {
+     struct priv *p = vo->priv;
+@@ -1802,6 +1973,27 @@ static void flip_page(struct vo *vo)
+     }
+ 
+     sw->fns->swap_buffers(sw);
++    if (p->benchmark_due > 0)
++        MP_DBG(p, "BENCH_PRESENT pts=%.6f due=%"PRId64" submit=%"PRId64"\n",
++               p->benchmark_pts, p->benchmark_due, mp_time_ns());
++    p->benchmark_due = 0;
++    if (p->prerender_count)
++        prerender_future_frames(p);
++    if (p->next_opts->prerender_auto && p->prerender_target) {
++        int req = MPMAX(2, p->prerender_policy.depth + 1);
++        if (req != vo_get_num_req_frames(vo))
++            vo_set_queue_params(vo, 0, req, MPMIN(INT_MAX, 2LL * req - 1));
++    }
++    if (p->next_opts->prerender_benchmark) {
++        size_t ready_bytes, mix_bytes;
++        unsigned ready = pl_renderer_get_prerender_usage(p->rr, &ready_bytes, &mix_bytes);
++        pl_tex scratch = p->prerender_target;
++        size_t scratch_bytes = scratch ?
++            (size_t) scratch->params.w * scratch->params.h *
++            scratch->params.format->texel_size : 0;
++        MP_DBG(p, "BENCH_MEMORY ready=%u ready_bytes=%zu mix_bytes=%zu scratch_bytes=%zu\n",
++               ready, ready_bytes, mix_bytes, scratch_bytes);
++    }
+ }
+ 
+ static void get_vsync(struct vo *vo, struct vo_vsync_info *info)
+@@ -1828,6 +2020,9 @@ static int query_format(struct vo *vo, int format)
+ static void resize(struct vo *vo)
+ {
+     struct priv *p = vo->priv;
++    p->prerender_last_id = 0;
++    if (p->next_opts && p->next_opts->prerender_frames)
++        p->flush_cache = true;
+     struct mp_rect src, dst;
+     struct mp_osd_res osd;
+     vo_get_src_dst_rects(vo, &src, &dst, &osd);
+@@ -2464,6 +2659,8 @@ static void uninit(struct vo *vo)
+         pl_gpu_finish(p->gpu);
+ 
+     pl_queue_destroy(&p->queue); // destroy this first
++    if (p->prerender_target)
++        pl_tex_destroy(p->gpu, &p->prerender_target);
+     for (int i = 0; i < MP_ARRAY_SIZE(p->osd_state.entries); i++)
+         pl_tex_destroy(p->gpu, &p->osd_state.entries[i].tex);
+     for (int i = 0; i < p->num_sub_tex; i++)
+@@ -2885,9 +3082,12 @@ static void update_render_options(struct vo *vo)
+         req_frames += ceilf(pars->params.frame_mixer->kernel->radius) *
+                       (pars->params.skip_anti_aliasing ? 1 : 2);
+     }
+-    req_frames = MPMIN(VO_MAX_REQ_FRAMES, req_frames);
++    if (opts->user_shaders && opts->user_shaders[0] && !opts->interpolation)
++        req_frames = MPMAX(req_frames, 1 + (p->next_opts->prerender_auto
++                                           ? MPMAX(2, p->prerender_policy.depth)
++                                           : p->next_opts->prerender_frames));
+     // pl_queue also retains past frames for the symmetric mixing window,
+-    vo_set_queue_params(vo, 0, req_frames, 2 * req_frames - 1);
++    vo_set_queue_params(vo, 0, req_frames, MPMIN(INT_MAX, 2LL * req_frames - 1));
+ 
+     pars->params.deband_params = opts->deband ? &pars->deband_params : NULL;
+     pars->deband_params.iterations = opts->deband_opts->iterations;

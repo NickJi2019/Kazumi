@@ -885,6 +885,9 @@ class _PlayerItemState extends State<PlayerItem>
     final selection = await KazumiDialog.show<SuperResolutionSelection>(
       builder: (context) => SuperResolutionDialog(
         mode: playerController.playback.superResolutionMode,
+        disableWarning: GStorage.getSetting(
+          SettingsKeys.disableSuperResolutionWarning,
+        ),
         shader: SuperResolutionShader.fromStorageValue(
           GStorage.getSetting(SettingsKeys.superResolutionShader),
         ),

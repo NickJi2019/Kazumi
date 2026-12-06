@@ -136,7 +136,18 @@ const List<String> mpvAnime4KShaders = [
   'Anime4K_Upscale_CNN_x2_VL.glsl',
   'Anime4K_AutoDownscalePre_x2.glsl',
   'Anime4K_AutoDownscalePre_x4.glsl',
-  'Anime4K_Upscale_CNN_x2_M.glsl'
+  'Anime4K_Upscale_CNN_x2_M.glsl',
+];
+
+/// Anime4K Mode A+A (HQ)，按上游预设在首次放大后加入第二轮修复。
+const List<String> mpvAnime4KShadersUltimate = [
+  'Anime4K_Clamp_Highlights.glsl',
+  'Anime4K_Restore_CNN_VL.glsl',
+  'Anime4K_Upscale_CNN_x2_VL.glsl',
+  'Anime4K_Restore_CNN_M.glsl',
+  'Anime4K_AutoDownscalePre_x2.glsl',
+  'Anime4K_AutoDownscalePre_x4.glsl',
+  'Anime4K_Upscale_CNN_x2_M.glsl',
 ];
 
 /// 超分辨率滤镜 (轻量)
@@ -154,6 +165,16 @@ const List<String> mpvAnime4KShadersCompute = [
   'Anime4K_Clamp_Highlights.glsl',
   'Anime4K_Restore_CNN_VL_Compute.glsl',
   'Anime4K_Upscale_CNN_x2_VL.glsl',
+  'Anime4K_AutoDownscalePre_x2.glsl',
+  'Anime4K_AutoDownscalePre_x4.glsl',
+  'Anime4K_Upscale_CNN_x2_M.glsl',
+];
+
+const List<String> mpvAnime4KShadersUltimateCompute = [
+  'Anime4K_Clamp_Highlights.glsl',
+  'Anime4K_Restore_CNN_VL_Compute.glsl',
+  'Anime4K_Upscale_CNN_x2_VL.glsl',
+  'Anime4K_Restore_CNN_M_Compute.glsl',
   'Anime4K_AutoDownscalePre_x2.glsl',
   'Anime4K_AutoDownscalePre_x4.glsl',
   'Anime4K_Upscale_CNN_x2_M.glsl',
